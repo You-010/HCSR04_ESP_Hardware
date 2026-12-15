@@ -18,13 +18,6 @@
 
 #include <driver/mcpwm_cap.h>
 
-#define HCSR04_DEBUG 0
-#if HCSR04_DEBUG
-  #define DEBUG_PRINT(...) printf(__VA_ARGS__)
-#else
-  #define DEBUG_PRINT(...) 
-#endif
-
 struct ActiveChannelTrigger {
     void* owner_handle;     
     uint64_t triggered_pins_mask;    
