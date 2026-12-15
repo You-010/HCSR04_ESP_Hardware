@@ -8,6 +8,8 @@
 #include "soc/gpio_sig_map.h"
 #include <soc/gpio_struct.h>
 
+static const char *TAG = "HSCR04";
+
 ActiveChannelTrigger HCSR04::_globalTriggerRegistry[HCSR04::MAX_SYSTEM_OBJECTS] = {};
 uint8_t HCSR04::_registryCount = 0;
 
@@ -34,7 +36,7 @@ static bool IRAM_ATTR hc_sr04_echo_callback(mcpwm_cap_channel_handle_t cap_chan,
 }
 
 bool HCSR04::registerTriggerUse(void* owner, uint8_t pin) {
-    if (pin >= 64) { DEBUG_PRINT("REGISTRY ERROR: Pin %d exceeds 64-bit mask boundaries!\n", pin); return false; }
+    if (pin >= 64) { ESP_LOGE(TAG,"REGISTRY ERROR: Pin %d exceeds 64-bit mask boundaries!", pin); return false; }
 
     uint64_t pin_bit = (1ULL << pin);
     int owner_index = -1;
@@ -43,7 +45,7 @@ bool HCSR04::registerTriggerUse(void* owner, uint8_t pin) {
         if (_globalTriggerRegistry[i].triggered_pins_mask & pin_bit) {
             if (_globalTriggerRegistry[i].owner_handle == owner) { 
                 return true;
-            } else { DEBUG_PRINT("REGISTRY CONFLICT: Trigger Pin %d is busy. Stolen by another object!\n", pin); return false; }
+            } else { ESP_LOGE(TAG,"REGISTRY CONFLICT: Trigger Pin %d is busy. Stolen by another object!", pin); return false; }
         }
         if (_globalTriggerRegistry[i].owner_handle == owner) {
             owner_index = i;
@@ -53,7 +55,7 @@ bool HCSR04::registerTriggerUse(void* owner, uint8_t pin) {
         _globalTriggerRegistry[owner_index].triggered_pins_mask |= pin_bit; 
         return true; 
     }
-    if (_registryCount >= MAX_SYSTEM_OBJECTS) { DEBUG_PRINT("REGISTRY ERROR: Maximum hardware allocation channels exhausted!\n"); return false; }
+    if (_registryCount >= MAX_SYSTEM_OBJECTS) { ESP_LOGE(TAG,"REGISTRY ERROR: Maximum hardware allocation channels exhausted!"); return false; }
     
     _globalTriggerRegistry[_registryCount].owner_handle = owner;
     _globalTriggerRegistry[_registryCount].triggered_pins_mask = pin_bit;
@@ -114,7 +116,7 @@ int HCSR04::allocateChannel(uint8_t echoPin) {
             }
         }
     }
-    if (_timerGroup == -1) { DEBUG_PRINT("[ERROR] Failed to allocate MCPWM hardware! All groups/channels full.\n"); return -1; }
+    if (_timerGroup == -1) { ESP_LOGE(TAG,"Failed to allocate MCPWM hardware! All groups/channels full."); return -1; }
 
     int channelIdx = -1;
     for (int ch = 0; ch < SOC_MCPWM_CAPTURE_CHANNELS_PER_TIMER; ch++) {
@@ -124,9 +126,9 @@ int HCSR04::allocateChannel(uint8_t echoPin) {
             break;
         }
     }
-    if (channelIdx == -1) { DEBUG_PRINT("[ERROR] Critical Matrix Mapping Fault!\n"); return -1; }
+    if (channelIdx == -1) { ESP_LOGE(TAG,"Critical Matrix Mapping Fault!"); return -1; }
     int signalIdx = mcpwm_periph_signals.groups[_timerGroup].captures[channelIdx].cap_sig;
-    DEBUG_PRINT("[ROUTING] Echo Pin %d safely verified on Hardware Group %d, Channel %d (Signal Index: %d)\n", 
+    ESP_LOGI(TAG,"Echo Pin %d safely verified on Hardware Group %d, Channel %d (Signal Index: %d)", 
                   echoPin, _timerGroup, channelIdx, signalIdx);
     mcpwm_capture_timer_get_resolution(_capTimer, &_timerClkHz);
     return signalIdx;
@@ -287,7 +289,7 @@ bool HCSR04Controller::addSensor(HCSR04Sensor* sensor) {
     sensor->releaseHardware(); 
     if (_isActive) {
         if (!registerTriggerUse(this, sensor->_trigPin)) {
-            DEBUG_PRINT("[WARNING] Dynamic add failed: Pin %d conflict!\n", sensor->_trigPin);
+            ESP_LOGE(TAG,"Dynamic add failed: Pin %d conflict!", sensor->_trigPin);
             _lastError = ERR_PIN_CONFLICT; return false; 
         }
         gpio_reset_pin((gpio_num_t)sensor->_trigPin);
@@ -349,11 +351,14 @@ bool HCSR04Controller::begin(bool failOnConflict) {
             gpio_set_level((gpio_num_t)sensor->_trigPin, 0);
             i++;
         } else {
-            DEBUG_PRINT("[WARNING] Controller skipping Sensor (Trig: %d, Echo: %d) due to Trigger Pin Conflict!\n", 
-                          sensor->_trigPin, sensor->_echoPin);
             _lastError = ERR_PIN_CONFLICT;
-            if (failOnConflict) return false; 
-
+            if (failOnConflict) {
+                ESP_LOGE(TAG, "Controller aborting due to Trigger Pin Conflict on Sensor (Trig: %d, Echo: %d)",
+                          sensor->_trigPin, sensor->_echoPin);
+                return false;
+            }
+            ESP_LOGW(TAG,"Controller skipping Sensor (Trig: %d, Echo: %d) due to Trigger Pin Conflict!", 
+                          sensor->_trigPin, sensor->_echoPin);
             sensor->_isManaged = false;
             for (uint8_t j = i; j < _sensorCount - 1; j++) { _sensors[j] = _sensors[j + 1]; }
             _sensors[_sensorCount - 1] = nullptr;
@@ -361,7 +366,7 @@ bool HCSR04Controller::begin(bool failOnConflict) {
         }
     }
     if (_sensorCount == 0) {
-        DEBUG_PRINT("[ERROR] Controller begin failed: All attached sensors had pin conflicts.\n");
+        ESP_LOGE(TAG,"Controller begin failed: All attached sensors had pin conflicts.");
         _lastError = ERR_PIN_CONFLICT; return false;
     }
 
